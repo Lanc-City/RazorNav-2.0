@@ -74,6 +74,9 @@ fun RazorMapLibreView(
     var loadedStyle by remember { mutableStateOf<Style?>(null) }
     var lastFittedPreviewRouteKey by remember { mutableStateOf<String?>(null) }
     var hasDoneInitialCenter by remember { mutableStateOf(false) }
+    var wasCameraFollowing by remember { mutableStateOf(isCameraFollowing) }
+    var lastCameraPhase by remember { mutableStateOf<NavPhase?>(null) }
+    var lastAppliedBearing by remember { mutableStateOf<Double?>(null) }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -175,35 +178,70 @@ fun RazorMapLibreView(
                     )
                 }
             }
+            wasCameraFollowing = isCameraFollowing
+            lastCameraPhase = phase
+            lastAppliedBearing = null
             return@LaunchedEffect
         } else {
             lastFittedPreviewRouteKey = null
         }
 
-        if (!isCameraFollowing) return@LaunchedEffect
+        if (!isCameraFollowing) {
+            wasCameraFollowing = false
+            lastCameraPhase = phase
+            return@LaunchedEffect
+        }
 
         val targetLat = snappedLat ?: location?.lat ?: return@LaunchedEffect
         val targetLon = snappedLon ?: location?.lon ?: return@LaunchedEffect
-        val targetBearing = (snappedBearing ?: location?.bearing ?: 0f).toDouble()
+        val rawTargetBearing = (snappedBearing ?: location?.bearing ?: 0f).toDouble()
+        val speedMps = location?.speedMps ?: 0f
 
-        val camBuilder = CameraPosition.Builder()
+        val isTransition = !hasDoneInitialCenter ||
+            !wasCameraFollowing ||
+            (lastCameraPhase != null && lastCameraPhase != phase)
+
+        val effectiveBearing = if (phase == NavPhase.NAVIGATING) {
+            val prevBearing = lastAppliedBearing
+            val chosen = if (
+                !isTransition &&
+                prevBearing != null &&
+                speedMps < 3.0f &&
+                angularDifferenceDegrees(rawTargetBearing, prevBearing) < 2.5
+            ) {
+                prevBearing
+            } else {
+                rawTargetBearing
+            }
+            lastAppliedBearing = chosen
+            chosen
+        } else {
+            lastAppliedBearing = null
+            0.0
+        }
+
+        val camPosition = CameraPosition.Builder()
             .target(LatLng(targetLat, targetLon))
             .zoom(if (phase == NavPhase.NAVIGATING) 17.4 else 16.2)
             .tilt(if (phase == NavPhase.NAVIGATING) 54.0 else 32.0)
-            .bearing(if (phase == NavPhase.NAVIGATING) targetBearing else 0.0)
+            .bearing(effectiveBearing)
             .padding(
                 0.0,
                 if (phase == NavPhase.NAVIGATING) 180.0 else 60.0,
                 0.0,
                 (if (phase == NavPhase.NAVIGATING) 280.0 else 220.0) + bottomInsetPaddingPx * 0.25
             )
+            .build()
 
-        if (!hasDoneInitialCenter) {
-            hasDoneInitialCenter = true
-            map.moveCamera(CameraUpdateFactory.newCameraPosition(camBuilder.build()))
+        if (isTransition) {
+            map.animateCamera(CameraUpdateFactory.newCameraPosition(camPosition), 450)
         } else {
-            map.animateCamera(CameraUpdateFactory.newCameraPosition(camBuilder.build()), 550)
+            map.moveCamera(CameraUpdateFactory.newCameraPosition(camPosition))
         }
+
+        hasDoneInitialCenter = true
+        wasCameraFollowing = true
+        lastCameraPhase = phase
     }
 
     AndroidView(
@@ -477,3 +515,9 @@ private fun createDestinationPinBitmap(): Bitmap {
 
     return bitmap
 }
+
+private fun angularDifferenceDegrees(a: Double, b: Double): Double {
+    val diff = ((a - b + 540.0) % 360.0) - 180.0
+    return kotlin.math.abs(diff)
+}
+

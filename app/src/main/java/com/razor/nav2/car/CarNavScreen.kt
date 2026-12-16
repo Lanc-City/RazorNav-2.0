@@ -83,6 +83,7 @@ class CarNavScreen(
 
     private var wasNavigating = false
     private var lastRenderedSignature = ""
+    private var lastTripSignature = ""
 
     init {
         lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -107,13 +108,19 @@ class CarNavScreen(
 
         if (isNavigatingNow && !wasNavigating) {
             wasNavigating = true
+            lastTripSignature = ""
             navigationManager.navigationStarted()
         } else if (!isNavigatingNow && wasNavigating) {
             wasNavigating = false
+            lastTripSignature = ""
             navigationManager.navigationEnded()
         }
 
-        if (isNavigatingNow && active != null) {
+        if (active != null && state.phase == NavPhase.NAVIGATING) {
+            val tripSig = buildTripSignature(state)
+            if (tripSig == lastTripSignature) return
+            lastTripSignature = tripSig
+
             val step = active.nextManeuver?.let { buildCarStep(it, state.settings.distanceUnit) }
             val estimate = buildTravelEstimate(
                 distanceMiles = active.remainingDistanceMiles,
@@ -439,6 +446,14 @@ class CarNavScreen(
         return "${state.phase}|${state.resolvedTheme}|${state.settings.voiceGuidanceMode}|" +
             "${state.isLoadingRoutes}|${state.previewRoutes.size}|${state.selectedRouteIndex}|" +
             "${nav?.currentManeuverIndex}|$distBucket|$remBucket|${nav?.isRerouting}"
+    }
+
+    private fun buildTripSignature(state: NavSyncState): String {
+        val nav = state.activeNavigation ?: return "${state.phase}|NONE"
+        val distBucket = (nav.distanceToNextManeuverMiles * 20).roundToInt()
+        val remBucket = (nav.remainingDistanceMiles * 10).roundToInt()
+        return "${state.phase}|${nav.route.id}|${nav.currentManeuverIndex}|" +
+            "$distBucket|$remBucket|${nav.currentStreet}|${nav.isRerouting}|${state.settings.distanceUnit}"
     }
 }
 

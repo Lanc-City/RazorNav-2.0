@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.util.Log
 import androidx.car.app.AppManager
 import androidx.car.app.CarAppService
 import androidx.car.app.Screen
@@ -33,18 +34,60 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 class NavCarAppService : CarAppService() {
 
+    /**
+     * Debuggable builds allow all hosts (e.g., DHU / local test hosts).
+     *
+     * Release builds validate connecting car hosts against verified SHA-256 signing certificate
+     * digests for Android Auto (`com.google.android.projection.gearhead`) and Android Automotive OS
+     * (`com.google.android.apps.automotive.templates.host`). Add any additional OEM head-unit host
+     * package/SHA-256 digest pairs to [RELEASE_ALLOWED_HOSTS] so release connections never fail
+     * host validation silently.
+     */
     override fun createHostValidator(): HostValidator {
         return if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
         } else {
-            HostValidator.Builder(applicationContext)
-                .addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample)
-                .build()
+            val builder = HostValidator.Builder(applicationContext)
+            RELEASE_ALLOWED_HOSTS.forEach { (packageName, sha256Digest) ->
+                builder.addAllowedHost(packageName, sha256Digest)
+            }
+            val validator = builder.build()
+            if (validator.allowedHosts.isEmpty()) {
+                Log.e(TAG, "Release HostValidator allowlist is empty; car hosts will be rejected.")
+            } else {
+                Log.i(TAG, "Configured release HostValidator for ${validator.allowedHosts.size} host packages.")
+            }
+            validator
         }
     }
 
     override fun onCreateSession(sessionInfo: SessionInfo): Session {
         return NavCarSession()
+    }
+
+    companion object {
+        private const val TAG = "NavCarAppService"
+
+        // Verified SHA-256 certificate digests (lowercase hex, no colons) for official car hosts.
+        // To add an OEM or custom head-unit host, append Pair("<package>", "<sha256_hex>").
+        private val RELEASE_ALLOWED_HOSTS: List<Pair<String, String>> = listOf(
+            // Android Auto (Google Play / Production)
+            "com.google.android.projection.gearhead" to
+                "fdb00c43dbde8b51cb312aa81d3b5fa17713adb94b28f598d77f8eb89daceedf",
+            // Android Auto (Google Dogfood / Dev)
+            "com.google.android.projection.gearhead" to
+                "70811a3eacfd2e83e18da9bfede52df16ce91f2e69a44d21f18ab66991130771",
+            // Android Auto (Desktop Head Unit / Emulator)
+            "com.google.android.projection.gearhead" to
+                "1975b2f17177bc89a5dff31f9e64a6cae281a53dc1d1d59b1d147fe1c82afa00",
+            // Android Automotive OS Template Host (Production / Emulator variants)
+            "com.google.android.apps.automotive.templates.host" to
+                "c241ffbc8e287c4e9a4ad19632ba1b1351ad361d5177b7d7b29859bd2b7fc631",
+            "com.google.android.apps.automotive.templates.host" to
+                "dd66deaf312d8daec7adbe85a218ecc8c64f3b152f9b5998d5b29300c2623f61",
+            "com.google.android.apps.automotive.templates.host" to
+                "50e603d333c6049a37bd751375d08f3bd0abebd33facd30bd17b64b89658b421"
+        )
     }
 }
 
@@ -63,9 +106,28 @@ class NavCarSession : Session(), SavedStateRegistryOwner {
 
     private val surfaceCallback = object : SurfaceCallback {
         override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
+            val surface = surfaceContainer.surface ?: return
+            if (surfaceContainer.width <= 0 || surfaceContainer.height <= 0 || surfaceContainer.dpi <= 0) {
+                return
+            }
+
+            val existingVd = virtualDisplay
+            val existingPres = presentation
+            if (existingVd != null && existingPres != null) {
+                existingVd.resize(
+                    surfaceContainer.width,
+                    surfaceContainer.height,
+                    surfaceContainer.dpi
+                )
+                existingVd.surface = surface
+                if (!existingPres.isShowing) {
+                    existingPres.show()
+                }
+                return
+            }
+
             destroyPresentation()
 
-            val surface = surfaceContainer.surface ?: return
             val displayManager = carContext.getSystemService(DisplayManager::class.java) ?: return
 
             val vd = displayManager.createVirtualDisplay(

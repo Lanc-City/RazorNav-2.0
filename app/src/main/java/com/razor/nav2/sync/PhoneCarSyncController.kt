@@ -158,6 +158,7 @@ class PhoneCarSyncController private constructor(context: Context) {
 
     private var cumulativeMilesCacheRouteId: String? = null
     private var cumulativeMilesFromStart: DoubleArray = DoubleArray(0)
+    private var isRouteSnapped = false
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -467,12 +468,14 @@ class PhoneCarSyncController private constructor(context: Context) {
         val gps = current.location ?: return
 
         prepareCumulativeMiles(route)
+        isRouteSnapped = false
         voiceEngine.resetForRoute(route.id)
 
         val initialNav = computeNavigationState(
             route = route,
             gps = gps,
-            isRerouting = false
+            isRerouting = false,
+            previousSnappedBearing = null
         )
 
         _state.update {
@@ -498,6 +501,7 @@ class PhoneCarSyncController private constructor(context: Context) {
 
     fun stopNavigation() {
         rerouteJob?.cancel()
+        isRouteSnapped = false
         voiceEngine.stopSpeaking()
         voiceEngine.resetForRoute(null)
         NavigationForegroundService.stop(appContext)
@@ -554,24 +558,30 @@ class PhoneCarSyncController private constructor(context: Context) {
 
     private fun handleNewLocation(loc: Location) {
         val current = _state.value
-        val previousBearing = current.location?.bearing ?: 0f
-        val bearing = when {
-            loc.hasBearing() && loc.speed > 1.2f -> loc.bearing
-            current.location != null &&
-                RouteSearchEngine.haversineMiles(
-                    current.location.lat,
-                    current.location.lon,
-                    loc.latitude,
-                    loc.longitude
-                ) > 0.004 -> computeBearing(
-                current.location.lat,
-                current.location.lon,
+        val prevLoc = current.location
+        val previousBearing = prevLoc?.bearing ?: 0f
+        val movedMiles = if (prevLoc != null) {
+            RouteSearchEngine.haversineMiles(
+                prevLoc.lat,
+                prevLoc.lon,
                 loc.latitude,
                 loc.longitude
             )
-            else -> previousBearing
+        } else {
+            0.0
         }
         val speedMps = if (loc.hasSpeed()) loc.speed else 0f
+        val bearing = when {
+            loc.hasBearing() && loc.hasSpeed() && loc.speed >= 2.2f -> loc.bearing
+            prevLoc != null && movedMiles >= 0.005 && (!loc.hasAccuracy() || loc.accuracy <= 25f) ->
+                computeBearing(
+                    prevLoc.lat,
+                    prevLoc.lon,
+                    loc.latitude,
+                    loc.longitude
+                )
+            else -> previousBearing
+        }
 
         val liveGps = LiveGpsState(
             lat = loc.latitude,
@@ -591,7 +601,8 @@ class PhoneCarSyncController private constructor(context: Context) {
             val updatedNav = computeNavigationState(
                 route = activeNav.route,
                 gps = liveGps,
-                isRerouting = activeNav.isRerouting
+                isRerouting = activeNav.isRerouting,
+                previousSnappedBearing = activeNav.snappedBearing
             )
             _state.update {
                 it.copy(
@@ -662,11 +673,13 @@ class PhoneCarSyncController private constructor(context: Context) {
                 onSuccess = { routes ->
                     val primary = routes.firstOrNull() ?: return@fold
                     prepareCumulativeMiles(primary)
+                    isRouteSnapped = false
                     voiceEngine.resetForRoute(primary.id)
                     val refreshed = computeNavigationState(
                         route = primary,
                         gps = gps,
-                        isRerouting = false
+                        isRerouting = false,
+                        previousSnappedBearing = _state.value.activeNavigation?.snappedBearing
                     )
                     _state.update { current ->
                         if (current.phase != NavPhase.NAVIGATING) current
@@ -711,7 +724,8 @@ class PhoneCarSyncController private constructor(context: Context) {
     private fun computeNavigationState(
         route: NavRoute,
         gps: LiveGpsState,
-        isRerouting: Boolean
+        isRerouting: Boolean,
+        previousSnappedBearing: Float? = null
     ): ActiveNavigationState {
         prepareCumulativeMiles(route)
         val pts = route.points
@@ -759,6 +773,34 @@ class PhoneCarSyncController private constructor(context: Context) {
             gps.bearing
         }
 
+        // Hysteresis prevents rapid snap/unsnap boundary jitter around ~0.04 miles
+        val shouldSnap = if (isRouteSnapped) {
+            bestDist <= 0.05
+        } else {
+            bestDist <= 0.035
+        }
+        isRouteSnapped = shouldSnap
+
+        // Smoothly transition between road segmentBearing (low speed) and gps.bearing (driving speed)
+        val targetBearing = if (shouldSnap) {
+            when {
+                gps.speedMps < 2.2f -> segmentBearing
+                gps.speedMps < 5.0f -> {
+                    val blend = ((gps.speedMps - 2.2f) / 2.8f).coerceIn(0f, 1f)
+                    lerpBearing(segmentBearing, gps.bearing, blend)
+                }
+                else -> gps.bearing
+            }
+        } else {
+            gps.bearing
+        }
+        val smoothedBearing = if (previousSnappedBearing != null) {
+            val alpha = if (gps.speedMps < 2.2f) 0.35f else 0.6f
+            lerpBearing(previousSnappedBearing, targetBearing, alpha)
+        } else {
+            targetBearing
+        }
+
         val distToDestination = RouteSearchEngine.haversineMiles(
             gps.lat, gps.lon,
             route.destination.lat, route.destination.lon
@@ -781,9 +823,9 @@ class PhoneCarSyncController private constructor(context: Context) {
             currentStreet = currentStreet,
             isRerouting = isRerouting,
             hasArrived = hasArrived,
-            snappedLat = if (bestDist <= 0.04) snappedPoint.lat else gps.lat,
-            snappedLon = if (bestDist <= 0.04) snappedPoint.lon else gps.lon,
-            snappedBearing = if (gps.speedMps > 1.5f) gps.bearing else segmentBearing,
+            snappedLat = if (shouldSnap) snappedPoint.lat else gps.lat,
+            snappedLon = if (shouldSnap) snappedPoint.lon else gps.lon,
+            snappedBearing = smoothedBearing,
             nearestShapeIndex = bestIdx
         )
     }
@@ -843,6 +885,11 @@ class PhoneCarSyncController private constructor(context: Context) {
         val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLambda)
         val deg = Math.toDegrees(atan2(y, x))
         return ((deg + 360.0) % 360.0).toFloat()
+    }
+
+    private fun lerpBearing(fromDeg: Float, toDeg: Float, fraction: Float): Float {
+        val delta = (((toDeg - fromDeg) + 540f) % 360f) - 180f
+        return ((fromDeg + delta * fraction.coerceIn(0f, 1f)) + 360f) % 360f
     }
 
     companion object {
