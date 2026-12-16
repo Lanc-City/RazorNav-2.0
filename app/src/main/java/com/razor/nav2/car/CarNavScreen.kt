@@ -441,19 +441,32 @@ class CarNavScreen(
 
     private fun buildTemplateSignature(state: NavSyncState): String {
         val nav = state.activeNavigation
-        val distBucket = nav?.distanceToNextManeuverMiles?.let { (it * 20).roundToInt() } ?: -1
+        val distBucket = nav?.let { formatDistanceBucket(it.distanceToNextManeuverMiles) } ?: "NONE"
         val remBucket = nav?.remainingDistanceMiles?.let { (it * 10).roundToInt() } ?: -1
+        val etaMinuteBucket = nav?.let { it.etaEpochMillis / 60_000L } ?: -1L
         return "${state.phase}|${state.resolvedTheme}|${state.settings.voiceGuidanceMode}|" +
-            "${state.isLoadingRoutes}|${state.previewRoutes.size}|${state.selectedRouteIndex}|" +
-            "${nav?.currentManeuverIndex}|$distBucket|$remBucket|${nav?.isRerouting}"
+            "${state.settings.distanceUnit}|${state.isLoadingRoutes}|${state.routeError}|" +
+            "${state.activeDestination?.id}|${state.previewRoutes.size}|${state.selectedRouteIndex}|" +
+            "${nav?.route?.id}|${nav?.currentManeuverIndex}|$distBucket|$remBucket|" +
+            "$etaMinuteBucket|${nav?.isRerouting}|${nav?.hasArrived}"
     }
 
     private fun buildTripSignature(state: NavSyncState): String {
         val nav = state.activeNavigation ?: return "${state.phase}|NONE"
-        val distBucket = (nav.distanceToNextManeuverMiles * 20).roundToInt()
+        val distBucket = formatDistanceBucket(nav.distanceToNextManeuverMiles)
         val remBucket = (nav.remainingDistanceMiles * 10).roundToInt()
+        val etaMinuteBucket = nav.etaEpochMillis / 60_000L
         return "${state.phase}|${nav.route.id}|${nav.currentManeuverIndex}|" +
-            "$distBucket|$remBucket|${nav.currentStreet}|${nav.isRerouting}|${state.settings.distanceUnit}"
+            "$distBucket|$remBucket|$etaMinuteBucket|${nav.currentStreet}|" +
+            "${nav.isRerouting}|${nav.hasArrived}|${state.settings.distanceUnit}"
+    }
+
+    private fun formatDistanceBucket(miles: Double): String {
+        return if (miles < 0.25) {
+            "near:${(miles * 50).roundToInt()}"
+        } else {
+            "far:${(miles * 20).roundToInt()}"
+        }
     }
 }
 

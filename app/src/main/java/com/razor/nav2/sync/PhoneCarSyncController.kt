@@ -644,11 +644,16 @@ class PhoneCarSyncController private constructor(context: Context) {
             }
         }
 
-        val offRouteMiles = RouteSearchEngine.haversineMiles(
-            gps.lat, gps.lon, nav.snappedLat, nav.snappedLon
-        )
+        val nearestRoutePoint = route.points.getOrNull(nav.nearestShapeIndex)
+        val offRouteMiles = if (nearestRoutePoint != null) {
+            RouteSearchEngine.haversineMiles(
+                gps.lat, gps.lon, nearestRoutePoint.lat, nearestRoutePoint.lon
+            )
+        } else {
+            0.0
+        }
         val now = System.currentTimeMillis()
-        if (offRouteMiles > 0.055 && !nav.isRerouting && now - lastRerouteAttemptMs > 12_000L) {
+        if (offRouteMiles > 0.05 && !nav.isRerouting && now - lastRerouteAttemptMs > 12_000L) {
             triggerReroute(gps, route.destination)
         }
     }
@@ -773,9 +778,10 @@ class PhoneCarSyncController private constructor(context: Context) {
             gps.bearing
         }
 
-        // Hysteresis prevents rapid snap/unsnap boundary jitter around ~0.04 miles
+        // Hysteresis aligned with the 0.05 mi off-route reroute threshold:
+        // snap within 0.035 mi, hold snap up to 0.045 mi, and unsnap cleanly before rerouting.
         val shouldSnap = if (isRouteSnapped) {
-            bestDist <= 0.05
+            bestDist <= 0.045
         } else {
             bestDist <= 0.035
         }
@@ -809,7 +815,6 @@ class PhoneCarSyncController private constructor(context: Context) {
 
         val currentStreet = currentManeuver?.streetName?.takeIf { it.isNotBlank() }
             ?: cachedIdleStreet
-            ?: ""
 
         return ActiveNavigationState(
             route = route,
