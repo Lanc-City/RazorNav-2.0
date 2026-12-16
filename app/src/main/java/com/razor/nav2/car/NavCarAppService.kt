@@ -31,6 +31,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.ui.theme.RazorNavTheme
 import com.razor.nav2.sync.PhoneCarSyncController
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.Locale
 
 class NavCarAppService : CarAppService() {
 
@@ -49,7 +50,13 @@ class NavCarAppService : CarAppService() {
         } else {
             val builder = HostValidator.Builder(applicationContext)
             RELEASE_ALLOWED_HOSTS.forEach { (packageName, sha256Digest) ->
-                builder.addAllowedHost(packageName, sha256Digest)
+                val normalizedPkg = packageName.trim()
+                val normalizedDigest = sha256Digest.replace(":", "").trim().lowercase(Locale.US)
+                if (normalizedPkg.isNotEmpty() && normalizedDigest.length == 64) {
+                    builder.addAllowedHost(normalizedPkg, normalizedDigest)
+                } else {
+                    Log.w(TAG, "Skipping malformed host allowlist entry for '$packageName'.")
+                }
             }
             val validator = builder.build()
             if (validator.allowedHosts.isEmpty()) {

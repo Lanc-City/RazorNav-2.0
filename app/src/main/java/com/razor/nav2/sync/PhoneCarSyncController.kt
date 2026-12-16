@@ -676,6 +676,7 @@ class PhoneCarSyncController private constructor(context: Context) {
             val result = previewEngine.fetchRoutes(gps.lat, gps.lon, destination)
             result.fold(
                 onSuccess = { routes ->
+                    if (_state.value.phase != NavPhase.NAVIGATING) return@fold
                     val primary = routes.firstOrNull() ?: return@fold
                     prepareCumulativeMiles(primary)
                     isRouteSnapped = false
@@ -696,6 +697,7 @@ class PhoneCarSyncController private constructor(context: Context) {
                     }
                 },
                 onFailure = {
+                    if (_state.value.phase != NavPhase.NAVIGATING) return@fold
                     _state.update { current ->
                         current.copy(
                             activeNavigation = current.activeNavigation?.copy(isRerouting = false)
@@ -811,7 +813,8 @@ class PhoneCarSyncController private constructor(context: Context) {
             gps.lat, gps.lon,
             route.destination.lat, route.destination.lon
         )
-        val hasArrived = distToDestination <= 0.035 && bestIdx >= (pts.lastIndex - 3).coerceAtLeast(0)
+        val nearRouteEnd = remainingMiles <= 0.1 || bestIdx >= (pts.lastIndex - 10).coerceAtLeast(0)
+        val hasArrived = distToDestination <= 0.035 && nearRouteEnd
 
         val currentStreet = currentManeuver?.streetName?.takeIf { it.isNotBlank() }
             ?: cachedIdleStreet

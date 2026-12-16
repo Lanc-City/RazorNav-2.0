@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -237,7 +238,7 @@ class CarNavScreen(
             )
         } else {
             state.previewRoutes.forEachIndexed { idx, route ->
-                val title = buildRouteRowTitle(route, idx == 0)
+                val title = buildRouteRowTitle(route, idx == 0, state.settings.distanceUnit)
                 listBuilder.addItem(
                     CarRow.Builder()
                         .setTitle(title)
@@ -351,7 +352,7 @@ class CarNavScreen(
         return builder.build()
     }
 
-    private fun buildRouteRowTitle(route: NavRoute, isBest: Boolean): SpannableString {
+    private fun buildRouteRowTitle(route: NavRoute, isBest: Boolean, unit: DistanceUnit): SpannableString {
         val durationSec = route.totalDurationSeconds.roundToInt().coerceAtLeast(60).toLong()
         val suffix = if (isBest) " • Best" else ""
         val text = "  $suffix"
@@ -359,7 +360,7 @@ class CarNavScreen(
             setSpan(DurationSpan.create(durationSec), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             setSpan(
                 DistanceSpan.create(
-                    buildCarDistance(route.totalDistanceMiles, syncController.state.value.settings.distanceUnit)
+                    buildCarDistance(route.totalDistanceMiles, unit)
                 ),
                 1,
                 2,
@@ -654,13 +655,16 @@ fun CarMapPresentationContent(
     val hud = LocalNavHudColors.current
     val activeNav = state.activeNavigation
     val density = LocalDensity.current
-    val bottomPaddingDp = if (visibleArea != null && visibleArea.bottom > 0) {
-        with(density) { 16.dp }
-    } else {
-        16.dp
-    }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val surfaceHeightPx = constraints.maxHeight
+        val obscuredBottomPx = if (visibleArea != null && visibleArea.bottom in 1 until surfaceHeightPx) {
+            (surfaceHeightPx - visibleArea.bottom).coerceIn(0, surfaceHeightPx / 2)
+        } else {
+            0
+        }
+        val bottomPaddingDp = with(density) { obscuredBottomPx.toDp() } + 16.dp
+
         RazorMapLibreView(
             styleUri = state.mapStyleUri,
             location = state.location,
@@ -672,7 +676,8 @@ fun CarMapPresentationContent(
             snappedBearing = activeNav?.snappedBearing,
             isCameraFollowing = state.isCameraFollowing,
             onUserPannedMap = onUserPannedMap,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize(),
+            bottomInsetPaddingPx = obscuredBottomPx
         )
 
         // Synced Corner Car HUD (Speedometer + Current Street Pill inside unobstructed area)

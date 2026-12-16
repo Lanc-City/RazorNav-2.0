@@ -12,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -71,12 +72,21 @@ fun RazorMapLibreView(
 
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
     var loadedStyleUri by remember { mutableStateOf<String?>(null) }
+    var latestRequestedStyleUri by remember { mutableStateOf<String?>(null) }
     var loadedStyle by remember { mutableStateOf<Style?>(null) }
     var lastFittedPreviewRouteKey by remember { mutableStateOf<String?>(null) }
     var hasDoneInitialCenter by remember { mutableStateOf(false) }
     var wasCameraFollowing by remember { mutableStateOf(isCameraFollowing) }
     var lastCameraPhase by remember { mutableStateOf<NavPhase?>(null) }
     var lastAppliedBearing by remember { mutableStateOf<Double?>(null) }
+
+    val latestPhase by rememberUpdatedState(phase)
+    val latestPreviewRoutes by rememberUpdatedState(previewRoutes)
+    val latestSelectedRouteIndex by rememberUpdatedState(selectedRouteIndex)
+    val latestLocation by rememberUpdatedState(location)
+    val latestSnappedLat by rememberUpdatedState(snappedLat)
+    val latestSnappedLon by rememberUpdatedState(snappedLon)
+    val latestSnappedBearing by rememberUpdatedState(snappedBearing)
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -107,10 +117,22 @@ fun RazorMapLibreView(
     // Load or swap MapLibre style JSON asset whenever Day/Dusk/Night resolves
     LaunchedEffect(mapInstance, styleUri) {
         val map = mapInstance ?: return@LaunchedEffect
-        if (loadedStyleUri != styleUri) {
+        if (loadedStyleUri != styleUri || latestRequestedStyleUri != styleUri) {
+            latestRequestedStyleUri = styleUri
             loadedStyle = null
             map.setStyle(Style.Builder().fromUri(styleUri)) { style ->
+                if (latestRequestedStyleUri != styleUri) return@setStyle
                 ensureOverlaySourcesAndLayers(style)
+                updateOverlayData(
+                    style = style,
+                    phase = latestPhase,
+                    previewRoutes = latestPreviewRoutes,
+                    selectedRouteIndex = latestSelectedRouteIndex,
+                    location = latestLocation,
+                    snappedLat = latestSnappedLat,
+                    snappedLon = latestSnappedLon,
+                    snappedBearing = latestSnappedBearing
+                )
                 loadedStyleUri = styleUri
                 loadedStyle = style
             }
@@ -129,6 +151,8 @@ fun RazorMapLibreView(
         snappedBearing
     ) {
         val style = loadedStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        ensureOverlaySourcesAndLayers(style)
         updateOverlayData(
             style = style,
             phase = phase,
@@ -197,14 +221,15 @@ fun RazorMapLibreView(
         val rawTargetBearing = (snappedBearing ?: location?.bearing ?: 0f).toDouble()
         val speedMps = location?.speedMps ?: 0f
 
-        val isTransition = !hasDoneInitialCenter ||
-            !wasCameraFollowing ||
-            (lastCameraPhase != null && lastCameraPhase != phase)
+        val isInitialCenter = !hasDoneInitialCenter
+        val isRecenterOrPhaseChange = !isInitialCenter &&
+            (!wasCameraFollowing || (lastCameraPhase != null && lastCameraPhase != phase))
 
         val effectiveBearing = if (phase == NavPhase.NAVIGATING) {
             val prevBearing = lastAppliedBearing
             val chosen = if (
-                !isTransition &&
+                !isInitialCenter &&
+                !isRecenterOrPhaseChange &&
                 prevBearing != null &&
                 speedMps < 3.0f &&
                 angularDifferenceDegrees(rawTargetBearing, prevBearing) < 2.5
@@ -233,10 +258,20 @@ fun RazorMapLibreView(
             )
             .build()
 
-        if (isTransition) {
-            map.animateCamera(CameraUpdateFactory.newCameraPosition(camPosition), 450)
-        } else {
-            map.moveCamera(CameraUpdateFactory.newCameraPosition(camPosition))
+        when {
+            isInitialCenter -> {
+                map.moveCamera(CameraUpdateFactory.newCameraPosition(camPosition))
+            }
+            isRecenterOrPhaseChange -> {
+                map.animateCamera(CameraUpdateFactory.newCameraPosition(camPosition), 450)
+            }
+            phase == NavPhase.NAVIGATING -> {
+                // Short linear ease smoothly bridges 1 Hz GPS ticks without restarting fly-to animations
+                map.easeCamera(CameraUpdateFactory.newCameraPosition(camPosition), 380, false)
+            }
+            else -> {
+                map.easeCamera(CameraUpdateFactory.newCameraPosition(camPosition), 280, false)
+            }
         }
 
         hasDoneInitialCenter = true
