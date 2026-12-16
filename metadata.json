@@ -1,0 +1,6 @@
+{
+  "name": "RazorNav 2.0",
+  "description": "Real-time 3D turn-by-turn navigation for Android Phone and Android Auto powered by MapLibre, Photon search, and Valhalla routing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
